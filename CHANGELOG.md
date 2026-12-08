@@ -2,6 +2,11 @@
 
 ## main
 
+- bump CoreDNS 1.15.0, which needs go 1.26; build with go 1.26.11
+- move to dnsimple-go v10 (from v1.7.0); the plugin uses the same calls, so no code changes beyond the import path
+- update grpc, quic-go, golang.org/x/crypto, golang.org/x/net, miekg/dns and golang.org/x/oauth2 to their latest versions, which clears the open security alerts
+- CoreDNS 1.15 changes some answers (a self-referencing CNAME returns an empty answer instead of repeating the CNAME, and a CNAME to a missing name carries the SOA in the authority section instead of the NS records) and drops the `type` label from `coredns_dns_request_duration_seconds`
+
 ## 1.8.0
 
 - go version bump to 1.25.2

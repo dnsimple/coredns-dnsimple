@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dnsimple/dnsimple-go/dnsimple"
+	"github.com/dnsimple/dnsimple-go/v10/dnsimple"
 )
 
 // dnsimpleClient is a wrapper for `dnsimple.Client`.
