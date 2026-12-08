@@ -2,6 +2,8 @@
 
 ## main
 
+## 1.9.0
+
 - bump CoreDNS 1.15.0, which needs go 1.26; build with go 1.26.11
 - move to dnsimple-go v10 (from v1.7.0); the plugin uses the same calls, so no code changes beyond the import path
 - update grpc, quic-go, golang.org/x/crypto, golang.org/x/net, miekg/dns and golang.org/x/oauth2 to their latest versions, which clears the open security alerts
