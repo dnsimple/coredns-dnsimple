@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
@@ -489,4 +490,59 @@ func TestDNSimple(t *testing.T) {
 			assert.Equal(t, tc.wantNS[i], got.String(), "Test %d: Unexpected NS.\nWant: %v\nGot: %v", ti, tc.wantNS[i], got)
 		}
 	}
+}
+
+func TestDNSimpleAliasRefreshNoRace(t *testing.T) {
+	ctx := context.Background()
+	fakeClient := new(fakeDNSimpleClient)
+	opts := Options{
+		apiCaller: func(_ string, _ []byte) error { return nil },
+	}
+
+	r, err := New(ctx, fakeClient, map[string][]string{"example.org.": {"AMS"}}, opts)
+	if err != nil {
+		t.Fatalf("failed to create dnsimple: %v", err)
+	}
+	r.Fall = fall.Zero
+	r.Fall.SetZonesFromArgs([]string{""})
+	r.Next = test.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		m := new(dns.Msg)
+		m.SetRcode(r, dns.RcodeServerFailure)
+		_ = w.WriteMsg(m)
+		return dns.RcodeServerFailure, nil
+	})
+
+	if err := r.updateZones(ctx); err != nil {
+		t.Fatalf("failed to initialize zones: %v", err)
+	}
+
+	req := new(dns.Msg)
+	req.SetQuestion("internal-alias.example.org.", dns.TypeA)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			if err := r.updateZones(ctx); err != nil {
+				t.Errorf("failed to refresh zones: %v", err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			rec := dnstest.NewRecorder(&test.ResponseWriter{})
+			if _, err := r.ServeDNS(ctx, rec, req); err != nil {
+				t.Errorf("failed to serve query: %v", err)
+				return
+			}
+			if len(rec.Msg.Answer) != 2 {
+				t.Errorf("unexpected number of answers: got %d, want 2", len(rec.Msg.Answer))
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }

@@ -240,18 +240,23 @@ func (h *DNSimple) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 	msg.Authoritative = true
 	var result file.Result
 	for _, regionalZone := range zone {
+		// Take a snapshot of the regional zone under the read lock so the
+		// lookup and the ALIAS/POOL interception below all see the same
+		// aliases, pools and file zone while a refresh swaps them under the
+		// write lock.
 		h.lock.RLock()
-		msg.Answer, msg.Ns, msg.Extra, result = regionalZone.zone.Lookup(ctx, state, qname)
+		zoneSnapshot := *regionalZone
+		msg.Answer, msg.Ns, msg.Extra, result = zoneSnapshot.zone.Lookup(ctx, state, qname)
 		h.lock.RUnlock()
 		maybeInterceptAliasResponse(
 			h.dnsResolver,
-			regionalZone,
+			&zoneSnapshot,
 			r.Question[0].Qtype,
 			&msg.Ns,
 			&msg.Answer,
 			&result,
 		)
-		maybeInterceptPoolResponse(regionalZone, &msg.Answer)
+		maybeInterceptPoolResponse(&zoneSnapshot, &msg.Answer)
 
 		// Take the answer if it's non-empty OR if there is another
 		// record type that exists for this name (NODATA).
