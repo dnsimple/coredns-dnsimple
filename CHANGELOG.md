@@ -2,6 +2,8 @@
 
 ## main
 
+- go version bump to 1.27.5
+
 ## 1.9.0
 
 - bump CoreDNS 1.15.0, which needs go 1.26; build with go 1.26.11

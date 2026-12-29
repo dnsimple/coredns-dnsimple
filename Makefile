@@ -5,6 +5,7 @@ else
 	SED=sed -i
 endif
 
+GOLANG_VERSION := $(shell awk '$$1 == "golang" { print $$2 }' .tool-versions)
 PLUGIN_VERSION:=$(shell grep 'PluginVersion' ./version.go | awk '{ print $$3 }' | tr -d '"')
 
 ifdef PACKAGER_VERSION
@@ -75,7 +76,7 @@ docker-build:
 	if [ -f ".dockerignore" ]; then \
 		rm .dockerignore; \
 	fi; \
-	docker build --no-cache --build-arg PACKAGER_VERSION=$(PKG_VERSION) --no-cache -t dnsimple/coredns:$(PKG_VERSION) .
+	docker build --no-cache --build-arg GOLANG_VERSION=$(GOLANG_VERSION) --build-arg PACKAGER_VERSION=$(PKG_VERSION) --no-cache -t dnsimple/coredns:$(PKG_VERSION) .
 
 .PHONY: version
 version:

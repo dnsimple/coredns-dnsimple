@@ -5,8 +5,6 @@ module github.com/dnsimple/coredns-dnsimple
 // itself supports the last two Go versions as well.
 go 1.26.0
 
-toolchain go1.26.11
-
 require (
 	github.com/coredns/caddy v1.1.4
 	github.com/coredns/coredns v1.15.0
