@@ -455,7 +455,7 @@ func maybeInterceptPoolResponse(zone *zone, answers *[]dns.RR) {
 		if pool, ok := zone.pools[cname.Hdr.Name]; ok {
 			qname := cname.Hdr.Name
 			ttl := cname.Hdr.Ttl
-			idx := rand.Intn(len(pool))
+			idx := rand.Intn(len(pool)) // #nosec G404 -- picks a pool member, nothing secret
 			r := new(dns.CNAME)
 			r.Hdr = dns.RR_Header{
 				Name:   qname,
