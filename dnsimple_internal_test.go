@@ -663,3 +663,52 @@ func TestDNSimpleRefreshDuringNestedLookup(t *testing.T) {
 		assert.Equal(t, "dangling.example.org.\t300\tIN\tCNAME\tmissing.example.org.", rec.Msg.Answer[0].String())
 	}
 }
+
+func TestDNSimpleExternalAliasTimeout(t *testing.T) {
+	// A resolver that never replies.
+	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer silent.Close()
+
+	h := newTestDNSimple(t, Options{customDNSResolver: silent.LocalAddr().String()}, func() []dnsimple.ZoneRecord {
+		return []dnsimple.ZoneRecord{
+			soaRecord(),
+			globalRecord("alias", "ALIAS", "target.example.com.", 300),
+		}
+	})
+
+	defaultTimeout := aliasLookupTimeout
+	t.Cleanup(func() { aliasLookupTimeout = defaultTimeout })
+
+	tests := []struct {
+		name          string
+		callerTimeout time.Duration
+		aliasTimeout  time.Duration
+	}{
+		{"caller's deadline", 100 * time.Millisecond, time.Minute},
+		{"own limit", time.Minute, 100 * time.Millisecond},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			aliasLookupTimeout = tc.aliasTimeout
+			ctx, cancel := context.WithTimeout(t.Context(), tc.callerTimeout)
+			defer cancel()
+
+			req := new(dns.Msg)
+			req.SetQuestion("alias.example.org.", dns.TypeA)
+			code := make(chan int, 1)
+			go func() {
+				c, _ := h.ServeDNS(ctx, dnstest.NewRecorder(&test.ResponseWriter{}), req)
+				code <- c
+			}()
+			select {
+			case c := <-code:
+				assert.Equal(t, dns.RcodeServerFailure, c)
+			case <-time.After(3 * time.Second):
+				t.Fatal("the query is still waiting for the resolver")
+			}
+		})
+	}
+}

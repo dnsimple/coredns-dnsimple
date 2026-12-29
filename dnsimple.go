@@ -27,6 +27,10 @@ var (
 	AliasDummyIPv6 = net.ParseIP("e57a:2514:bbce:3edf:0317:158e:3fbf:3e12")
 )
 
+// Limits the lookup of external ALIAS targets for one query, so that we answer
+// before the 5 seconds most clients wait. A variable so that tests can shorten it.
+var aliasLookupTimeout = 4 * time.Second
+
 func retryable(maxRetries int, cb func() error) error {
 	for i := 1; i <= 1+maxRetries; i++ {
 		err := cb()
@@ -249,6 +253,7 @@ func (h *DNSimple) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 		h.lock.RUnlock()
 		msg.Answer, msg.Ns, msg.Extra, result = zoneSnapshot.zone.Lookup(ctx, state, qname)
 		maybeInterceptAliasResponse(
+			ctx,
 			h.dnsResolver,
 			&zoneSnapshot,
 			r.Question[0].Qtype,
@@ -325,7 +330,9 @@ func (h *DNSimple) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 // We know that if we see an A record with a value of 255.255.255.255 and its name exists in the `aliases` map, there are two possibilities:
 // - It's a dummy record for ALIAS, and we need to replace it with all resolved ALIAS target records. For example, if a zone has two ALIAS records for `my.com`, one pointing to `a1.com` and another pointing to `a2.com`, it's expected that resolving `my.com` returns all A/AAAA records for both `a1.com` *and* `a2.com`.
 // - It's a real A record whose actual value is 255.255.255.255 and coincidentally exists alongside one or more ALIAS records with the same name. This is handled by the hash set and why it's necessary.
-func maybeInterceptAliasResponse(dnsResolver *net.Resolver, zone *zone, qtype uint16, ns *[]dns.RR, answers *[]dns.RR, result *file.Result) {
+func maybeInterceptAliasResponse(ctx context.Context, dnsResolver *net.Resolver, zone *zone, qtype uint16, ns *[]dns.RR, answers *[]dns.RR, result *file.Result) {
+	ctx, cancel := context.WithTimeout(ctx, aliasLookupTimeout)
+	defer cancel()
 	newAnswers := make([]dns.RR, 0)
 	alreadyResolvedAliasesFor := make(map[string]bool)
 	maybeInterceptAnswer := func(ip net.IP, dummyIp net.IP, name string, ttl uint32) bool {
@@ -380,8 +387,8 @@ func maybeInterceptAliasResponse(dnsResolver *net.Resolver, zone *zone, qtype ui
 				// Try look up 3 times before giving up. Don't delay for too long as DNS queries should be fast.
 				var err error
 				for i := 0; i < 3; i++ {
-					ips, err = dnsResolver.LookupIP(context.Background(), ipType, tgt)
-					if err == nil {
+					ips, err = dnsResolver.LookupIP(ctx, ipType, tgt)
+					if err == nil || ctx.Err() != nil {
 						break
 					}
 					time.Sleep(20 * time.Millisecond)

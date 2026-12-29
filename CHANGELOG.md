@@ -6,6 +6,7 @@
 - update golang.org/x/net to 0.64.0
 - fix a data race between queries and zone refreshes, which could mix two versions of a zone in one answer (#154)
 - fix a deadlock: a zone refresh during the lookup of a CNAME whose target isn't in the same zone could block all queries until a restart
+- stop resolving an external ALIAS target after 4 seconds and answer SERVFAIL; it could take a minute when the resolver didn't reply
 
 ## 1.9.0
 
