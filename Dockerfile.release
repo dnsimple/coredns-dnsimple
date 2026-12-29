@@ -1,4 +1,7 @@
-ARG GOLANG_VERSION=1.25.2
+# check=skip=InvalidDefaultArgInFrom
+
+# Passed in from .tool-versions by the Makefile and the Docker workflow.
+ARG GOLANG_VERSION
 
 FROM golang:${GOLANG_VERSION}-alpine AS base
 
