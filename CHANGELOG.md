@@ -3,6 +3,7 @@
 ## main
 
 - go version bump to 1.27.5
+- update golang.org/x/net to 0.64.0
 
 ## 1.9.0
 
