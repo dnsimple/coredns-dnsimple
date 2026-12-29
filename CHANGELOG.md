@@ -4,6 +4,7 @@
 
 - go version bump to 1.27.5
 - update golang.org/x/net to 0.64.0
+- fix a data race between queries and zone refreshes, which could mix two versions of a zone in one answer (#154)
 
 ## 1.9.0
 

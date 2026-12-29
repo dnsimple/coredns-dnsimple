@@ -3,8 +3,11 @@ package dnsimple
 import (
 	"context"
 	"errors"
+	"net"
 	"reflect"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
@@ -19,6 +22,7 @@ import (
 
 type fakeDNSimpleClient struct {
 	mock.Mock
+	records func() []dnsimple.ZoneRecord // replaces the default records when set
 }
 
 func (m *fakeDNSimpleClient) getZone(_ context.Context, _ string, _ string) (*dnsimple.Zone, error) {
@@ -30,6 +34,9 @@ func (m *fakeDNSimpleClient) getZone(_ context.Context, _ string, _ string) (*dn
 func (m *fakeDNSimpleClient) listZoneRecords(_ context.Context, _ string, zoneName string, _ int) ([]dnsimple.ZoneRecord, error) {
 	if zoneName == "example.bad" {
 		return nil, errors.New("example.bad. zone is bad")
+	}
+	if m.records != nil {
+		return m.records(), nil
 	}
 
 	// CNAME train0.dnsim.pl -> train1.dnsim.pl.
@@ -492,57 +499,100 @@ func TestDNSimple(t *testing.T) {
 	}
 }
 
-func TestDNSimpleAliasRefreshNoRace(t *testing.T) {
-	ctx := context.Background()
-	fakeClient := new(fakeDNSimpleClient)
-	opts := Options{
-		apiCaller: func(_ string, _ []byte) error { return nil },
-	}
-
-	r, err := New(ctx, fakeClient, map[string][]string{"example.org.": {"AMS"}}, opts)
+// newTestDNSimple serves the given records for example.org, without real DNS lookups on refresh.
+func newTestDNSimple(t *testing.T, opts Options, records func() []dnsimple.ZoneRecord) *DNSimple {
+	t.Helper()
+	opts.apiCaller = func(_ string, _ []byte) error { return nil }
+	h, err := New(t.Context(), &fakeDNSimpleClient{records: records}, map[string][]string{"example.org.": {"global"}}, opts)
 	if err != nil {
 		t.Fatalf("failed to create dnsimple: %v", err)
 	}
-	r.Fall = fall.Zero
-	r.Fall.SetZonesFromArgs([]string{""})
-	r.Next = test.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
-		m := new(dns.Msg)
-		m.SetRcode(r, dns.RcodeServerFailure)
-		_ = w.WriteMsg(m)
-		return dns.RcodeServerFailure, nil
-	})
-
-	if err := r.updateZones(ctx); err != nil {
+	h.lookupIP = func(string) ([]net.IP, error) { return nil, nil }
+	if err := h.updateZones(t.Context()); err != nil {
 		t.Fatalf("failed to initialize zones: %v", err)
 	}
+	return h
+}
 
-	req := new(dns.Msg)
-	req.SetQuestion("internal-alias.example.org.", dns.TypeA)
+func globalRecord(name, typ, content string, ttl int) dnsimple.ZoneRecord {
+	return dnsimple.ZoneRecord{Name: name, Type: typ, Content: content, TTL: ttl, Regions: []string{"global"}}
+}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+func soaRecord() dnsimple.ZoneRecord {
+	return globalRecord("", "SOA", "ns1.dnsimple.com admin.dnsimple.com 1589573370 86400 7200 604800 300", 3600)
+}
+
+func TestDNSimpleRefreshServesOneVersion(t *testing.T) {
+	// The TTL of an answer comes from the file zone and its content from the
+	// aliases or pools, so an answer that mixes two versions matches neither.
+	version := func(ttl int, ip, member string) []dnsimple.ZoneRecord {
+		return []dnsimple.ZoneRecord{
+			soaRecord(),
+			globalRecord("record", "A", ip, ttl),
+			globalRecord("alias", "ALIAS", "record.example.org.", ttl),
+			globalRecord("pool", "POOL", member, ttl),
+		}
+	}
+	versions := [][]dnsimple.ZoneRecord{
+		version(100, "192.0.2.1", "a.example.com"),
+		version(200, "192.0.2.2", "b.example.com"),
+	}
+	var refreshes atomic.Int64
+	h := newTestDNSimple(t, Options{}, func() []dnsimple.ZoneRecord {
+		return versions[refreshes.Add(1)%2]
+	})
+
+	tests := []struct {
+		qname string
+		qtype uint16
+		want  []string
+	}{
+		{"alias.example.org.", dns.TypeA, []string{
+			"alias.example.org.\t100\tIN\tA\t192.0.2.1",
+			"alias.example.org.\t200\tIN\tA\t192.0.2.2",
+		}},
+		{"pool.example.org.", dns.TypeCNAME, []string{
+			"pool.example.org.\t100\tIN\tCNAME\ta.example.com.",
+			"pool.example.org.\t200\tIN\tCNAME\tb.example.com.",
+		}},
+	}
+
+	var queries sync.WaitGroup
+	for _, tc := range tests {
+		queries.Go(func() {
+			req := new(dns.Msg)
+			req.SetQuestion(tc.qname, tc.qtype)
+			for range 5000 {
+				rec := dnstest.NewRecorder(&test.ResponseWriter{})
+				code, err := h.ServeDNS(t.Context(), rec, req)
+				if err != nil || code != dns.RcodeSuccess || rec.Msg == nil {
+					t.Errorf("%s: got code %s, error %v, message %v", tc.qname, dns.RcodeToString[code], err, rec.Msg)
+					return
+				}
+				answers := make([]string, 0, len(rec.Msg.Answer))
+				for _, rr := range rec.Msg.Answer {
+					answers = append(answers, rr.String())
+				}
+				if !assert.Contains(t, tc.want, strings.Join(answers, "\n")) {
+					return
+				}
+			}
+		})
+	}
+
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		for i := 0; i < 10; i++ {
-			if err := r.updateZones(ctx); err != nil {
+		queries.Wait()
+		close(done)
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			if err := h.updateZones(t.Context()); err != nil {
 				t.Errorf("failed to refresh zones: %v", err)
-				return
 			}
 		}
-	}()
-	go func() {
-		defer wg.Done()
-		for i := 0; i < 200; i++ {
-			rec := dnstest.NewRecorder(&test.ResponseWriter{})
-			if _, err := r.ServeDNS(ctx, rec, req); err != nil {
-				t.Errorf("failed to serve query: %v", err)
-				return
-			}
-			if len(rec.Msg.Answer) != 2 {
-				t.Errorf("unexpected number of answers: got %d, want 2", len(rec.Msg.Answer))
-				return
-			}
-		}
-	}()
-	wg.Wait()
+	}
 }

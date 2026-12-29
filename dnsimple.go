@@ -136,6 +136,7 @@ type DNSimple struct {
 	zoneNames   []string // set using the zone object fqdn
 	zones       zones
 	dnsResolver *net.Resolver
+	lookupIP    func(host string) ([]net.IP, error) // finds the URL record targets
 	apiCaller   APICaller
 }
 
@@ -189,6 +190,7 @@ func New(ctx context.Context, client dnsimpleService, keys map[string][]string, 
 		client:      client,
 		dnsResolver: dnsResolver,
 		identifier:  opts.identifier,
+		lookupIP:    net.LookupIP,
 		maxRetries:  opts.maxRetries,
 		refresh:     opts.refresh,
 		upstream:    upstream.New(),
@@ -676,7 +678,7 @@ func updateZoneFromRecords(zoneNames []string, zoneName string, records []dnsimp
 func (h *DNSimple) updateZones(ctx context.Context) error {
 	log.Debugf("starting update zones for dnsimple with identifier %s", h.identifier)
 
-	urlSvcIps, err := net.LookupIP("coredns-url-record-target.dns.solutions")
+	urlSvcIps, err := h.lookupIP("coredns-url-record-target.dns.solutions")
 	if err != nil {
 		log.Errorf("failed to fetch URL record target, URL records will not work: %v", err)
 	}
