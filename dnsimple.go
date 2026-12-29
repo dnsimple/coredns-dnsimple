@@ -242,14 +242,12 @@ func (h *DNSimple) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 	msg.Authoritative = true
 	var result file.Result
 	for _, regionalZone := range zone {
-		// Take a snapshot of the regional zone under the read lock so the
-		// lookup and the ALIAS/POOL interception below all see the same
-		// aliases, pools and file zone while a refresh swaps them under the
-		// write lock.
+		// Hold the lock only for the snapshot. Lookup can run ServeDNS again,
+		// which deadlocks if a refresh is waiting for the write lock.
 		h.lock.RLock()
 		zoneSnapshot := *regionalZone
-		msg.Answer, msg.Ns, msg.Extra, result = zoneSnapshot.zone.Lookup(ctx, state, qname)
 		h.lock.RUnlock()
+		msg.Answer, msg.Ns, msg.Extra, result = zoneSnapshot.zone.Lookup(ctx, state, qname)
 		maybeInterceptAliasResponse(
 			h.dnsResolver,
 			&zoneSnapshot,

@@ -9,7 +9,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/coredns/coredns/core/dnsserver"
+	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	"github.com/coredns/coredns/plugin/pkg/fall"
 	"github.com/coredns/coredns/plugin/test"
@@ -594,5 +597,69 @@ func TestDNSimpleRefreshServesOneVersion(t *testing.T) {
 				t.Errorf("failed to refresh zones: %v", err)
 			}
 		}
+	}
+}
+
+// A CNAME to a name that isn't in the zone makes CoreDNS query itself, so
+// ServeDNS runs again inside the first lookup.
+func TestDNSimpleRefreshDuringNestedLookup(t *testing.T) {
+	h := newTestDNSimple(t, Options{}, func() []dnsimple.ZoneRecord {
+		return []dnsimple.ZoneRecord{
+			soaRecord(),
+			globalRecord("dangling", "CNAME", "missing.example.org.", 300),
+		}
+	})
+
+	// Before the nested query, start a refresh and wait until it has finished
+	// or is waiting for the write lock.
+	refreshed := make(chan struct{})
+	refreshFirst := func(next plugin.Handler) plugin.Handler {
+		return test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+			if r.Question[0].Name == "missing.example.org." {
+				go func() {
+					defer close(refreshed)
+					if err := h.updateZones(ctx); err != nil {
+						t.Errorf("failed to refresh zones: %v", err)
+					}
+				}()
+				for h.lock.TryRLock() {
+					h.lock.RUnlock()
+					select {
+					case <-refreshed:
+						return next.ServeDNS(ctx, w, r)
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}
+			return next.ServeDNS(ctx, w, r)
+		})
+	}
+	server, err := dnsserver.NewServer("dns://:0", []*dnsserver.Config{{
+		Zone:   "example.org.",
+		Plugin: []plugin.Plugin{refreshFirst, func(plugin.Handler) plugin.Handler { return h }},
+	}})
+	if err != nil {
+		t.Fatalf("failed to create server: %v", err)
+	}
+
+	req := new(dns.Msg)
+	req.SetQuestion("dangling.example.org.", dns.TypeA)
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		server.ServeDNS(context.WithValue(context.Background(), dnsserver.Key{}, server), rec, req)
+	}()
+	for name, ch := range map[string]chan struct{}{"query": answered, "refresh": refreshed} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("deadlock: the %s did not finish", name)
+		}
+	}
+
+	if assert.NotNil(t, rec.Msg) && assert.Len(t, rec.Msg.Answer, 1) {
+		assert.Equal(t, dns.RcodeNameError, rec.Msg.Rcode)
+		assert.Equal(t, "dangling.example.org.\t300\tIN\tCNAME\tmissing.example.org.", rec.Msg.Answer[0].String())
 	}
 }
