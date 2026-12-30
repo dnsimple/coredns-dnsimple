@@ -51,6 +51,8 @@ To run the unit test suite:
 make test
 ```
 
+The tests run with Go's race detector. On Linux it needs cgo and a C compiler such as `gcc`.
+
 
 ## Running
 
