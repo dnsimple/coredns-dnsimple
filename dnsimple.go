@@ -31,6 +31,37 @@ var (
 // before the 5 seconds most clients wait. A variable so that tests can shorten it.
 var aliasLookupTimeout = 4 * time.Second
 
+// Go's resolver waits 5 seconds for each reply. Wait less, so that there is time
+// to retry a lost packet or to try the next nameserver.
+const aliasReplyTimeout = 1300 * time.Millisecond
+
+type aliasConn struct{ *net.UDPConn }
+
+func (c aliasConn) SetDeadline(t time.Time) error {
+	if limit := time.Now().Add(aliasReplyTimeout); t.After(limit) {
+		t = limit
+	}
+	return c.UDPConn.SetDeadline(t)
+}
+
+// newAliasResolver uses the given nameserver, or the ones of the system if it's empty.
+func newAliasResolver(nameserver string) *net.Resolver {
+	return &net.Resolver{
+		PreferGo: nameserver != "",
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if nameserver != "" {
+				address = nameserver
+			}
+			d := net.Dialer{Timeout: 10 * time.Second}
+			conn, err := d.DialContext(ctx, network, address)
+			if udp, ok := conn.(*net.UDPConn); ok {
+				return aliasConn{udp}, err
+			}
+			return conn, err
+		},
+	}
+}
+
 func retryable(maxRetries int, cb func() error) error {
 	for i := 1; i <= 1+maxRetries; i++ {
 		err := cb()
@@ -176,23 +207,11 @@ func New(ctx context.Context, client dnsimpleService, keys map[string][]string, 
 			zones[fqdn] = append(zones[fqdn], &zone{id: res.ID, fqdn: fqdn, region: region, zone: file.NewZone(fqdn, "")})
 		}
 	}
-	dnsResolver := net.DefaultResolver
-	if opts.customDNSResolver != "" {
-		dnsResolver = &net.Resolver{
-			PreferGo: true,
-			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				d := net.Dialer{
-					Timeout: time.Second * 10,
-				}
-				return d.DialContext(ctx, network, opts.customDNSResolver)
-			},
-		}
-	}
 	return &DNSimple{
 		accountID:   opts.accountID,
 		apiCaller:   opts.apiCaller,
 		client:      client,
-		dnsResolver: dnsResolver,
+		dnsResolver: newAliasResolver(opts.customDNSResolver),
 		identifier:  opts.identifier,
 		lookupIP:    net.LookupIP,
 		maxRetries:  opts.maxRetries,

@@ -712,3 +712,46 @@ func TestDNSimpleExternalAliasTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestDNSimpleExternalAliasLostPacket(t *testing.T) {
+	// A resolver that misses the first packet.
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	var packets atomic.Int64
+	resolver := &dns.Server{PacketConn: conn, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		if packets.Add(1) == 1 {
+			return
+		}
+		m := new(dns.Msg).SetReply(r)
+		m.Answer = []dns.RR{test.A(r.Question[0].Name + " 60 IN A 192.0.2.1")}
+		_ = w.WriteMsg(m)
+	})}
+	go func() { _ = resolver.ActivateAndServe() }()
+	defer resolver.Shutdown() //nolint:errcheck
+
+	h := newTestDNSimple(t, Options{customDNSResolver: conn.LocalAddr().String()}, func() []dnsimple.ZoneRecord {
+		return []dnsimple.ZoneRecord{
+			soaRecord(),
+			globalRecord("alias", "ALIAS", "target.example.com.", 300),
+		}
+	})
+
+	// Several queries at once, because Go makes them share one lookup.
+	var queries sync.WaitGroup
+	for range 3 {
+		queries.Go(func() {
+			req := new(dns.Msg)
+			req.SetQuestion("alias.example.org.", dns.TypeA)
+			rec := dnstest.NewRecorder(&test.ResponseWriter{})
+			code, err := h.ServeDNS(t.Context(), rec, req)
+			assert.NoError(t, err)
+			assert.Equal(t, dns.RcodeSuccess, code)
+			if assert.NotNil(t, rec.Msg) && assert.Len(t, rec.Msg.Answer, 1) {
+				assert.Equal(t, "alias.example.org.\t300\tIN\tA\t192.0.2.1", rec.Msg.Answer[0].String())
+			}
+		})
+	}
+	queries.Wait()
+}
